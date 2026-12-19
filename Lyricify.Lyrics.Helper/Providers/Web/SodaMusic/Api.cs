@@ -1,4 +1,4 @@
-using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 
 namespace Lyricify.Lyrics.Providers.Web.SodaMusic
 {
@@ -14,66 +14,86 @@ namespace Lyricify.Lyrics.Providers.Web.SodaMusic
 
         public new const string UserAgent = "LunaPC/2.1.0(12292405)";
 
-        private const string SearchUserAgent = "com.luna.music/100198030 (Linux; U; Android 15; zh_CN_#Hans; ABR-AL80; Build/V417IR;tt-ok/3.12.13.19)";
-
         private const string WebUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
 
         private static readonly HttpClient SodaHttpClient = new();
 
-        private static readonly Random Random = new();
-
-        private static readonly string SearchDeviceId = GenerateClientId();
-
-        private static readonly string SearchInstallId = GenerateClientId();
-
+        // 车机搜索返回 data.list，转换为原有的 ResultGroups[].Data[].Entity.Track。
         public async Task<SearchResult?> Search(string keyword)
         {
-            var query = new Dictionary<string, string>
-            {
-                { "device_platform", "android" },
-                { "os", "android" },
-                { "ssmix", "a" },
-                { "cdid", "46556f98-1720-4248-83da-62b74b60b46a" },
-                { "channel", "xiaomi_8478_64" },
-                { "aid", "386088" },
-                { "app_name", "luna" },
-                { "version_code", "100198030" },
-                { "version_name", "19.8.0" },
-                { "manifest_version_code", "100198030" },
-                { "update_version_code", "100198030" },
-                { "resolution", "1080*1920" },
-                { "dpi", "480" },
-                { "device_type", "ABR-AL80" },
-                { "device_brand", "HUAWEI" },
-                { "language", "zh" },
-                { "os_api", "35" },
-                { "os_version", "15" },
-                { "ac", "wifi" },
-                { "device_model", "ABR-AL80" },
-                { "tz_name", "Asia/Shanghai" },
-                { "tz_offset", "28800" },
-                { "package", "com.luna.music" },
-                { "sim_region", "cn" },
-                { "iid", SearchInstallId },
-                { "device_id", SearchDeviceId },
-                { "_rticket", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds().ToString() },
-                { "q", keyword },
-                { "cursor", "0" },
-                { "count", "20" },
-            };
+            var url = "https://api-vehicle.volcengine.com/v2/search/type" +
+                $"?keyword={Uri.EscapeDataString(keyword)}&search_source=qishui&search_type=music&limit=20";
 
-            using var request = new HttpRequestMessage(HttpMethod.Get, BuildUrl("search/track", query));
-            request.Headers.TryAddWithoutValidation("Accept", "*/*");
-            request.Headers.TryAddWithoutValidation("User-Agent", SearchUserAgent);
+            using var request = new HttpRequestMessage(HttpMethod.Get, url);
+            request.Headers.TryAddWithoutValidation("Accept", "application/json");
 
             using var response = await SodaHttpClient.SendAsync(request).ConfigureAwait(false);
             response.EnsureSuccessStatusCode();
-            var res = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+            var json = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+            return ParseVehicleSearchResponse(json, keyword);
+        }
 
-            if (string.IsNullOrWhiteSpace(res))
+        private static SearchResult? ParseVehicleSearchResponse(string json, string keyword)
+        {
+            var result = json.ToEntity<JObject>();
+            if (result?.Value<int?>("errno") != 0 || result["data"] is not JObject data ||
+                data["list"] is not JArray items)
                 return null;
 
-            return JsonConvert.DeserializeObject<SearchResult>(res);
+            var group = new ResultGroup
+            {
+                Id = "track",
+                HasMore = data.Value<bool?>("has_more") ?? false,
+                Data = new(),
+            };
+
+            foreach (var item in items.OfType<JObject>())
+            {
+                var id = item.Value<string>("item_id");
+                var title = item.Value<string>("title");
+                if (string.IsNullOrWhiteSpace(id) || string.IsNullOrWhiteSpace(title)) continue;
+
+                var artist = (item["author_info"] as JObject)?.Value<string>("name");
+                int.TryParse(item.Value<string>("duration"), out var seconds);
+                var track = new TrackContainer
+                {
+                    Id = id,
+                    Name = title,
+                    Artists = ParseArtists(artist, keyword),
+                    Album = new Album { Name = item.Value<string>("collection_name") ?? string.Empty },
+                    Duration = seconds > 0 && seconds <= int.MaxValue / 1000 ? seconds * 1000 : 0,
+                    LabelInfo = item["qishui_label_info"]?.ToObject<LabelInfo>(),
+                };
+                var cover = item.Value<string>("cover_url");
+                if (!string.IsNullOrEmpty(cover))
+                    track.Album.UrlCover = new UrlWithTemplate { Urls = new() { cover } };
+
+                group.Data.Add(new ResultGroupItem
+                {
+                    Meta = new Meta { ItemType = "track" },
+                    Entity = new Entity { Track = track },
+                });
+            }
+
+            return new SearchResult
+            {
+                StatusCode = 0,
+                StatusInfo = new StatusInfo { StatusMsg = result.Value<string>("msg") },
+                ResultGroups = new() { group },
+            };
+        }
+
+        private static List<Artist> ParseArtists(string? name, string keyword)
+        {
+            if (string.IsNullOrWhiteSpace(name)) return new();
+
+            // 车机接口用 / 分隔艺人。搜索词中含完整艺名（如 AC/DC）时保留原名。
+            if (keyword.Contains(name, StringComparison.OrdinalIgnoreCase))
+                return new() { new Artist { Name = name } };
+
+            return name.Split('/').Select(part => part.Trim())
+                .Where(part => part.Length > 0)
+                .Select(part => new Artist { Name = part }).ToList();
         }
 
         public async Task<TrackDetailResult?> GetDetail(string id)
@@ -109,25 +129,10 @@ namespace Lyricify.Lyrics.Providers.Web.SodaMusic
             }
         }
 
-        private static string BuildUrl(string path, Dictionary<string, string> query)
-        {
-            return $"https://api.qishui.com/luna/{path}?" + string.Join("&", query.Select(pair =>
-                $"{Uri.EscapeDataString(pair.Key)}={Uri.EscapeDataString(pair.Value)}"));
-        }
-
         private static string BuildH5Url(string path, Dictionary<string, string> query)
         {
             return $"https://beta-luna.douyin.com/luna/h5/{path}?" + string.Join("&", query.Select(pair =>
                 $"{Uri.EscapeDataString(pair.Key)}={Uri.EscapeDataString(pair.Value)}"));
         }
-
-        private static string GenerateClientId()
-        {
-            lock (Random)
-            {
-                return Random.Next(10_000_000, 99_999_999).ToString() + Random.Next(10_000_000, 99_999_999).ToString();
-            }
-        }
-
     }
 }
