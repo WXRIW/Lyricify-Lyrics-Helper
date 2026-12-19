@@ -39,6 +39,14 @@ if (TypeHelper.TryParseRawType("QRC", out var rawType))
 }
 ```
 
+### Lyricsfile
+
+`ParseHelper` 可以自动识别 [Lyricsfile 1.0](https://lrclib.net/lyricsfile) YAML。也可以指定 `LyricsRawTypes.Lyricsfile` 或直接调用 `LyricsfileParser.Parse(yaml)`。解析器读取歌曲元数据、同步行和逐字时间，缺少可用的同步行时使用 `plain`。纯音乐、未知版本或无法解析的文档返回 `null`。输入最多 200 万个字符，不支持 YAML 别名。
+
+`File.Type` 为 `LyricsTypes.Lyricsfile`，`File.SyncTypes` 根据内容区分未同步、逐行、逐字和混合同步。词的空格和显式结束时间会保留。缺少词结束时间时，使用下一词的起点，末词使用本行终点。若末词和行都没有终点，末词的结束时间等于起点，避免重叠人声被延长到下一行。
+
+同时拿到 LRC 和 Lyricsfile 时，选择方式见 [LRCLIB 歌词选择](providers.md#lrclib-歌词选择)。
+
 ### 带封装的歌词数据
 
 格式识别支持 QRC XML、网易云音乐 YRC JSON 和 Apple Music JSON，分别对应 `LyricsRawTypes.QrcFull`、`YrcFull` 和 `AppleJson`。当前 `ParseHelper` 不解析这些封装，应先提取其中的歌词文本：

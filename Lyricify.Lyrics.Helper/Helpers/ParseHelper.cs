@@ -14,12 +14,10 @@ namespace Lyricify.Lyrics.Helpers
         /// <returns>解析后的歌词数据</returns>
         public static LyricsData? ParseLyrics(string lyrics)
         {
-            var type = TypeHelper.GetLyricsTypes(lyrics);
-            if (type != LyricsRawTypes.Unknown)
-            {
-                return ParseLyrics(lyrics, type);
-            }
-            return null;
+            var type = Types.LyricsTypeDetector.Detect(lyrics, out var lyricsfile);
+            return lyricsfile != null
+                ? Parsers.LyricsfileParser.ParseDocument(lyricsfile)
+                : ParseLyrics(lyrics, type);
         }
 
         /// <summary>
@@ -41,6 +39,7 @@ namespace Lyricify.Lyrics.Helpers
                 LyricsRawTypes.Ttml => Parsers.TtmlParser.Parse(lyrics),
                 LyricsRawTypes.Spotify => Parsers.SpotifyParser.Parse(lyrics),
                 LyricsRawTypes.Musixmatch => Parsers.MusixmatchParser.Parse(lyrics),
+                LyricsRawTypes.Lyricsfile => Parsers.LyricsfileParser.Parse(lyrics),
                 _ => null,
             };
         }

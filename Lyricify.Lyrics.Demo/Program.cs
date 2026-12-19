@@ -1,5 +1,6 @@
 ﻿using Lyricify.Lyrics.Helpers;
 using Lyricify.Lyrics.Models;
+using Lyricify.Lyrics.Providers.Web.LRCLIB;
 
 namespace Lyricify.Lyrics.Demo
 {
@@ -183,7 +184,8 @@ namespace Lyricify.Lyrics.Demo
             // 方法3: 直接使用 LRCLIB API 搜索
             Console.WriteLine("\n=== LRCLIB API Search ===");
             var searchResults = ProviderHelper.LRCLIBApi.Search("RUNAWAY", "OneRepublic").Result;
-            Console.WriteLine(Newtonsoft.Json.JsonConvert.SerializeObject(searchResults, Newtonsoft.Json.Formatting.Indented));
+            foreach (var item in searchResults ?? new())
+                Console.WriteLine($"{item.Id} {item.TrackName} - {item.ArtistName} (Word sync: {item.HasWordSync})");
 
             // 方法4: 使用 LRCLIB API 获取歌词
             Console.WriteLine("\n=== LRCLIB API Get Lyrics ===");
@@ -194,6 +196,15 @@ namespace Lyricify.Lyrics.Demo
                 Console.WriteLine($"Album: {lyrics.AlbumName}");
                 Console.WriteLine($"Duration: {lyrics.Duration}s");
                 Console.WriteLine($"Instrumental: {lyrics.Instrumental}");
+
+                var parsed = lyrics.ParseLyrics();
+                Console.WriteLine($"Selected: {parsed?.File?.Type} ({parsed?.File?.SyncTypes})");
+                var first = parsed?.Lines?.OfType<SyllableLineInfo>().FirstOrDefault();
+                if (first != null)
+                {
+                    foreach (var word in first.Syllables)
+                        Console.WriteLine($"{word.StartTime}-{word.EndTime} ms: {word.Text}");
+                }
 
                 if (!string.IsNullOrEmpty(lyrics.SyncedLyrics))
                 {
@@ -211,7 +222,8 @@ namespace Lyricify.Lyrics.Demo
             // 方法5: 通过 ID 获取歌词（如果你已知 ID）
             Console.WriteLine("\n=== LRCLIB API Get by ID ===");
             var lyricsById = ProviderHelper.LRCLIBApi.GetById(2268843).Result;
-            Console.WriteLine(Newtonsoft.Json.JsonConvert.SerializeObject(lyricsById, Newtonsoft.Json.Formatting.Indented));
+            Console.WriteLine($"Word sync: {lyricsById?.HasWordSync}");
+            Console.WriteLine($"Lines: {lyricsById?.ParseLyrics()?.Lines?.Count}");
         }
     }
 }

@@ -35,6 +35,7 @@ namespace Lyricify.Lyrics.Helpers
             LyricsRawTypes.AppleJson => LyricsTypes.Ttml,
             LyricsRawTypes.Spotify => LyricsTypes.Spotify,
             LyricsRawTypes.Musixmatch => LyricsTypes.Musixmatch,
+            LyricsRawTypes.Lyricsfile => LyricsTypes.Lyricsfile,
             _ => LyricsTypes.Unknown,
         };
 
@@ -62,6 +63,7 @@ namespace Lyricify.Lyrics.Helpers
                 "LYRICIFY LINE" or "LYRICIFY LINES" => LyricsRawTypes.LyricifyLines,
                 "LYRICIFY SYLLABLE" or "LYRICIFY SYLLABLES" => LyricsRawTypes.LyricifySyllable,
                 "MUSIXMATCH (JSON)" or "MUSIXMATCH JSON" or "MUSIXMATCHJSON" => LyricsRawTypes.Musixmatch,
+                "LYRICSFILE (YAML)" or "LYRICSFILE.YAML" or ".LYRICSFILE.YAML" => LyricsRawTypes.Lyricsfile,
                 "SPOTIFY (JSON)" or "SPOTIFY JSON" or "SPOTIFYJSON" => LyricsRawTypes.Spotify,
                 _ => LyricsRawTypes.Unknown,
             };
@@ -81,6 +83,7 @@ namespace Lyricify.Lyrics.Helpers
             LyricsRawTypes.LyricifyLines => "Lyricify Lines",
             LyricsRawTypes.LyricifySyllable => "Lyricify Syllable",
             LyricsRawTypes.Musixmatch => "Musixmatch (JSON)",
+            LyricsRawTypes.Lyricsfile => "Lyricsfile",
             LyricsRawTypes.Spotify => "Spotify (JSON)",
             _ => string.Empty,
         };

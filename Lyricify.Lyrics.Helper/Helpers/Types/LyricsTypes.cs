@@ -49,6 +49,11 @@
         public static bool IsSpotify(string input) => LyricsTypeDetector.IsSpotify(input);
     }
 
+    public static class Lyricsfile
+    {
+        public static bool IsLyricsfile(string input) => LyricsTypeDetector.IsLyricsfile(input);
+    }
+
     public static class Musixmatch
     {
         public static bool IsMusixmatch(string input) => LyricsTypeDetector.IsMusixmatch(input);

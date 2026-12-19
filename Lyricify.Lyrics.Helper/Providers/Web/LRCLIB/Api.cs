@@ -6,11 +6,10 @@ namespace Lyricify.Lyrics.Providers.Web.LRCLIB
     {
         protected override string? HttpRefer => null;
 
-        protected override Dictionary<string, string>? AdditionalHeaders =>
-            new()
-            {
-                { "User-Agent", "Lyricify-Lyrics-Helper (https://github.com/WXRIW/Lyricify-Lyrics-Helper)" }
-            };
+        protected override string HttpUserAgent =>
+            $"Lyricify-Lyrics-Helper/{typeof(Api).Assembly.GetName().Version} (https://github.com/WXRIW/Lyricify-Lyrics-Helper)";
+
+        protected override Dictionary<string, string>? AdditionalHeaders => null;
 
         private const string BaseUrl = "https://lrclib.net/api";
 
@@ -33,7 +32,7 @@ namespace Lyricify.Lyrics.Providers.Web.LRCLIB
                 url += $"&album_name={Uri.EscapeDataString(albumName)}";
 
             if (duration.HasValue)
-                url += $"&duration={duration.Value}";
+                url += $"&duration={duration.Value.ToString(System.Globalization.CultureInfo.InvariantCulture)}";
 
             try
             {
@@ -62,7 +61,7 @@ namespace Lyricify.Lyrics.Providers.Web.LRCLIB
                 url += $"&album_name={Uri.EscapeDataString(albumName)}";
 
             if (duration.HasValue)
-                url += $"&duration={duration.Value}";
+                url += $"&duration={duration.Value.ToString(System.Globalization.CultureInfo.InvariantCulture)}";
 
             try
             {

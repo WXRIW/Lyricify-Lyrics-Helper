@@ -1,4 +1,6 @@
 using Lyricify.Lyrics.Models;
+using Lyricify.Lyrics.Parsers;
+using Lyricify.Lyrics.Parsers.Models;
 using Newtonsoft.Json.Linq;
 using System.Text.RegularExpressions;
 using System.Xml.Linq;
@@ -60,8 +62,11 @@ namespace Lyricify.Lyrics.Helpers.Types
             @"<Lyric_1\b[^>]*\bLyricContent\s*=",
             RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
 
-        internal static LyricsRawTypes Detect(string input)
+        internal static LyricsRawTypes Detect(string input) => Detect(input, out _);
+
+        internal static LyricsRawTypes Detect(string input, out LyricsfileDocument? lyricsfile)
         {
+            lyricsfile = null;
             if (string.IsNullOrWhiteSpace(input)) return LyricsRawTypes.Unknown;
 
             var structuredType = GetJsonType(input);
@@ -69,6 +74,10 @@ namespace Lyricify.Lyrics.Helpers.Types
 
             structuredType = GetXmlType(input);
             if (structuredType != LyricsRawTypes.Unknown) return structuredType;
+
+            // 先识别 YAML 文档，避免把 plain 中的时间戳识别成独立的 LRC。
+            lyricsfile = ReadLyricsfile(input);
+            if (lyricsfile != null) return LyricsRawTypes.Lyricsfile;
 
             if (HasLyricifyLinesTypeMarker(input)) return LyricsRawTypes.LyricifyLines;
             if (IsKrc(input)) return LyricsRawTypes.Krc;
@@ -80,6 +89,15 @@ namespace Lyricify.Lyrics.Helpers.Types
 
             return LyricsRawTypes.Unknown;
         }
+
+        private static LyricsfileDocument? ReadLyricsfile(string input) =>
+            input != null && input.Contains("version", StringComparison.Ordinal)
+                && (input.Contains("lines", StringComparison.Ordinal)
+                    || input.Contains("plain", StringComparison.Ordinal)
+                    || input.Contains("instrumental", StringComparison.Ordinal))
+                ? LyricsfileParser.ReadDocument(input) : null;
+
+        internal static bool IsLyricsfile(string input) => ReadLyricsfile(input) != null;
 
         internal static bool IsLrc(string input) =>
             input != null && LrcLine.IsMatch(input);

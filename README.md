@@ -16,6 +16,7 @@ Lyricify 家族中的 .NET 歌词工具库，为 Lyricify 歌词相关功能竭�
 | Lyricify Syllable | ✓ | ✓ | Lyricify 逐字歌词 |
 | Lyricify Lines | ✓ | ✓ | Lyricify 逐行歌词 |
 | LRC | ✓ | ✓ | 标准逐行歌词 |
+| Lyricsfile (YAML) | ✓ | — | 未同步、逐行、逐字或混合同步歌词 |
 | QRC | ✓ | ✓ | QQ 音乐逐字歌词 |
 | KRC | ✓ | ✓ | 酷狗逐字歌词 |
 | YRC | ✓ | ✓ | 网易云音乐逐字歌词 |
@@ -38,7 +39,7 @@ Lyricify 家族中的 .NET 歌词工具库，为 Lyricify 歌词相关功能竭�
 | Apple Music | 获取 TTML 歌词 | 曲目搜索 |
 | Musixmatch | 获取逐字、逐行或未同步歌词及翻译 | 曲目匹配 |
 | Spotify | 获取未同步、逐行或逐字歌词 | 曲目搜索 |
-| LRCLIB | 获取同步或纯文本歌词 | 按曲目信息搜索、按 ID 查询 |
+| LRCLIB | 获取 Lyricsfile、LRC 和纯文本歌词 | 按曲目信息搜索、按 ID 查询 |
 
 访问凭据和调用示例见[搜索与在线接口](docs/providers.md)。
 

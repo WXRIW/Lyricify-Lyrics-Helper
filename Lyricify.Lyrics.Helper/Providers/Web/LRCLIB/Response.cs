@@ -30,6 +30,12 @@ namespace Lyricify.Lyrics.Providers.Web.LRCLIB
 
         [JsonProperty("syncedLyrics")]
         public string? SyncedLyrics { get; set; }
+
+        [JsonProperty("hasWordSync")]
+        public bool HasWordSync { get; set; }
+
+        [JsonProperty("lyricsfile")]
+        public string? Lyricsfile { get; set; }
     }
 
     public class GetLyricResult
@@ -60,5 +66,11 @@ namespace Lyricify.Lyrics.Providers.Web.LRCLIB
 
         [JsonProperty("syncedLyrics")]
         public string? SyncedLyrics { get; set; }
+
+        [JsonProperty("hasWordSync")]
+        public bool HasWordSync { get; set; }
+
+        [JsonProperty("lyricsfile")]
+        public string? Lyricsfile { get; set; }
     }
 }

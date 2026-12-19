@@ -25,7 +25,11 @@ namespace Lyricify.Lyrics.Searchers
             (int)(item.Duration * 1000),
             item.Id
             )
-        { }
+        {
+            HasWordSync = item.HasWordSync;
+        }
+
+        public bool HasWordSync { get; }
 
         public string Title { get; }
 

@@ -63,6 +63,27 @@ Console.WriteLine(lyrics?.SyncedLyrics);
 
 歌词解析和格式转换见[歌词格式与处理](lyrics.md)，发音数据的使用方式见[多语言发音](pronunciation.md)。
 
+## LRCLIB 歌词选择
+
+`Search` 的每条结果和 `Get`、`GetById` 的返回值都保留 `Lyricsfile`、`SyncedLyrics`、`PlainLyrics` 三份原文。调用 `ParseLyrics()` 在本地选取并解析一份，搜索后无需再次请求歌词。通过 `SearchHelper` 得到的 `LRCLIBSearchResult` 也提供 `HasWordSync` 标记。
+
+```csharp
+using Lyricify.Lyrics.Helpers;
+using Lyricify.Lyrics.Parsers;
+using Lyricify.Lyrics.Providers.Web.LRCLIB;
+
+var result = await ProviderHelper.LRCLIBApi.GetById(2268843);
+var selected = result?.ParseLyrics();
+
+// 需要指定版本时，直接解析对应的原文。
+var yaml = LyricsfileParser.Parse(result?.Lyricsfile);
+var lrc = result?.SyncedLyrics is { Length: > 0 } text ? LrcParser.Parse(text) : null;
+```
+
+当 `HasWordSync` 为真时，优先使用含逐字或混合同步行的 Lyricsfile。否则依次尝试 LRC、可用的 Lyricsfile 和纯文本。纯音乐或没有可用歌词时返回 `null`。可通过 `selected?.File?.SyncTypes` 查看实际同步类型。
+
+两份原文的时间和分行可能不同。若要保留逐字版本的时间轴并按行显示，使用[同步降级](lyrics.md#时间偏移与降级)处理已解析的逐字行。
+
 ## Musixmatch API 配置
 
 Musixmatch 默认使用 Android API。创建实例时，可通过配置委托切换为桌面 API：
