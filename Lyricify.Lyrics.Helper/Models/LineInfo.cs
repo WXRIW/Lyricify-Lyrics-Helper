@@ -1,5 +1,7 @@
 ﻿namespace Lyricify.Lyrics.Models
 {
+    internal sealed record TtmlCue(GeneralAdditionalInfo Source, string? Agent, int? Begin);
+
     public class LineInfo : ILineInfo
     {
 #pragma warning disable CS8618
@@ -33,6 +35,7 @@
         public ILineInfo? SubLine { get; set; }
 
         internal bool? IsBackgroundVocals { get; set; }
+        internal TtmlCue? Cue { get; set; }
 
         public int CompareTo(object obj)
         {
@@ -72,6 +75,7 @@
         public ILineInfo? SubLine { get; set; }
 
         internal bool? IsBackgroundVocals { get; set; }
+        internal TtmlCue? Cue { get; set; }
 
         public List<ISyllableInfo> Syllables { get; set; }
 
@@ -112,6 +116,7 @@
             LyricsAlignment = lineInfo.LyricsAlignment;
             SubLine = lineInfo.SubLine;
             IsBackgroundVocals = lineInfo.IsBackgroundVocals;
+            Cue = lineInfo.Cue;
             Helpers.PronunciationHelper.CopyPronunciations(lineInfo, this);
         }
 
@@ -148,6 +153,7 @@
             LyricsAlignment = lineInfo.LyricsAlignment;
             SubLine = lineInfo.SubLine;
             IsBackgroundVocals = lineInfo.IsBackgroundVocals;
+            Cue = lineInfo.Cue;
             Syllables = lineInfo.Syllables;
             if (lineInfo is FullSyllableLineInfo full)
             {

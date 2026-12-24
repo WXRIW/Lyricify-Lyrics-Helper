@@ -43,10 +43,10 @@ namespace Lyricify.Lyrics.Parsers
         /// and associates them with the original lyric units. Text splitting remains in PrepareLyrics.
         /// </summary>
         private static LyricsData ParsePronunciationDocument(string ttml,
-            bool useEmbeddedSimplifiedChineseLyrics, Action<string>? diagnostic)
+            bool useEmbeddedSimplifiedChineseLyrics, Action<string>? diagnostic, bool parsePronunciations)
         {
             if (string.IsNullOrWhiteSpace(ttml))
-                return ParseCore(ttml, useEmbeddedSimplifiedChineseLyrics);
+                return ParseCore(null, useEmbeddedSimplifiedChineseLyrics);
 
             XDocument document;
             try
@@ -75,18 +75,19 @@ namespace Lyricify.Lyrics.Parsers
             }
             catch (Exception exception) when (exception is XmlException || exception is ArgumentException)
             {
-                diagnostic?.Invoke("TTML pronunciation parsing failed: " + exception.Message);
-                return ParseCore("", useEmbeddedSimplifiedChineseLyrics);
+                diagnostic?.Invoke("TTML parsing failed: " + exception.Message);
+                return ParseCore(null, useEmbeddedSimplifiedChineseLyrics);
             }
 
+            if (!parsePronunciations) return ParseCore(document, useEmbeddedSimplifiedChineseLyrics);
             if (document.Root?.Name != NsTtml + "tt")
             {
                 diagnostic?.Invoke("Pronunciation metadata was skipped because the root is not a TTML tt element.");
-                return ParseCore(ttml, useEmbeddedSimplifiedChineseLyrics, document);
+                return ParseCore(document, useEmbeddedSimplifiedChineseLyrics);
             }
 
             var lines = new List<PronunciationLine>();
-            var data = ParseCore(ttml, useEmbeddedSimplifiedChineseLyrics, document, lines);
+            var data = ParseCore(document, useEmbeddedSimplifiedChineseLyrics, lines);
             AttachPronunciations(document, data, lines, diagnostic);
             return data;
         }
@@ -101,16 +102,15 @@ namespace Lyricify.Lyrics.Parsers
             var metadata = document.Root!.Element(NsTtml + "head")?.Element(NsTtml + "metadata");
             if (metadata == null) return;
 
-            var containers = metadata.Elements().SelectMany(element =>
-                element.Name == NsItunes + "transliterations" ? new[] { element }
-                : element.Name == NsItunes + "iTunesMetadata" ? element.Elements(NsItunes + "transliterations")
-                : Enumerable.Empty<XElement>()).ToList();
-            var duplicateEntries = containers.SelectMany(container => container.Elements(NsItunes + "transliteration"))
-                .SelectMany(track => track.Elements(NsItunes + "text"))
+            var containers = metadata.DescendantsAndSelf().Where(element => IsTtmlElement(element, "transliterations")
+                || element.Elements().Any(track => IsTtmlElement(track, "transliteration"))).ToList();
+            if (containers.Count == 0) return;
+            var duplicateEntries = containers.SelectMany(container => container.Elements().Where(t => IsTtmlElement(t, "transliteration")))
+                .SelectMany(track => track.Elements().Where(e => IsTtmlElement(e, "text")))
                 .Where(text => text.Attribute("for") != null)
                 .GroupBy(text => ((string)text.Attribute("for")!, InheritedLanguage(text).ToUpperInvariant()))
                 .Where(group => group.Count() > 1).Select(group => group.Key).ToHashSet();
-            var duplicateLineKeys = document.Descendants(NsTtml + "p")
+            var duplicateLineKeys = BodyParagraphs(document)
                 .Where(element => GetLineKey(element) != null)
                 .GroupBy(element => GetLineKey(element)!, StringComparer.Ordinal)
                 .Where(group => group.Count() > 1).Select(group => group.Key).ToHashSet(StringComparer.Ordinal);
@@ -118,9 +118,10 @@ namespace Lyricify.Lyrics.Parsers
             {
                 foreach (var track in container.Elements())
                 {
-                    if (track.Name != NsItunes + "transliteration")
+                    if (!IsTtmlElement(track, "transliteration"))
                     {
-                        diagnostic?.Invoke("Unsupported pronunciation track: " + track.Name + ".");
+                        if (IsTtmlElement(container, "transliterations"))
+                            diagnostic?.Invoke("Unsupported pronunciation track: " + track.Name + ".");
                         continue;
                     }
                     var language = InheritedLanguage(track);
@@ -128,7 +129,7 @@ namespace Lyricify.Lyrics.Parsers
                         languageOrder.Add(language);
                     foreach (var text in track.Elements())
                     {
-                        if (text.Name != NsItunes + "text")
+                        if (!IsTtmlElement(text, "text"))
                         {
                             diagnostic?.Invoke("Unsupported pronunciation entry: " + text.Name + ".");
                             continue;
@@ -175,7 +176,8 @@ namespace Lyricify.Lyrics.Parsers
         }
 
         private static string? GetLineKey(XElement element)
-            => (string?)element.Attribute(NsItunes + "key") ?? (string?)element.Attribute("key");
+            => (string?)element.Attribute(NsItunes + "key") ?? (string?)element.Attribute("key")
+                ?? (string?)element.Attribute(NsXml + "id");
 
         private static string InheritedLanguage(XElement element)
             => element.AncestorsAndSelf().Select(ancestor => ancestor.Attribute(NsXml + "lang"))
@@ -450,9 +452,11 @@ namespace Lyricify.Lyrics.Parsers
             {
                 if (node is XText value)
                 {
+                    var literal = ReadLiteral(value);
+                    if (literal.Length == 0) continue;
                     stream.HasContent = true;
-                    AddPronunciationPart(stream, value.Value, begin, end, clockOwner,
-                        string.IsNullOrWhiteSpace(value.Value) && value.Parent?.Elements().Any() == true);
+                    AddPronunciationPart(stream, literal, begin, end, clockOwner,
+                        string.IsNullOrWhiteSpace(literal) && value.Parent?.Elements().Any() == true);
                     continue;
                 }
                 if (node is not XElement element) continue;
@@ -480,13 +484,13 @@ namespace Lyricify.Lyrics.Parsers
                     // Preserve an explicit outer span as one pronunciation unit,
                     // including when its original lyric unit needs no timing to match.
                     nextOwner ??= element;
-                    if (element.Attribute("begin") != null || element.Attribute("end") != null)
+                    if (element.Attribute("begin") != null || element.Attribute("end") != null || element.Attribute("dur") != null)
                     {
                         nextOwner = element;
                         if (element.Attribute("begin") is XAttribute beginAttribute)
                             nextBegin = ParsePronunciationTime(beginAttribute.Value);
-                        if (element.Attribute("end") is XAttribute endAttribute)
-                            nextEnd = ParsePronunciationTime(endAttribute.Value);
+                        if (element.Attribute("end") != null || element.Attribute("dur") != null)
+                            nextEnd = EndTime(element, nextBegin);
                         if (!nextBegin.HasValue || !nextEnd.HasValue || nextEnd < nextBegin)
                             diagnostic?.Invoke("Invalid or incomplete pronunciation interval; its text was retained.");
                     }

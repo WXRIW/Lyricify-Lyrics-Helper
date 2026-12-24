@@ -85,10 +85,28 @@ namespace Lyricify.Lyrics.Parsers
             }
         }
 
+        private sealed class AgentInfo : GeneralAdditionalInfo
+        {
+            internal readonly Dictionary<string, string> Agents = new(StringComparer.Ordinal);
+        }
+
+        public static IReadOnlyDictionary<string, string>? GetAgents(LyricsData data)
+            => (data.File?.AdditionalInfo as AgentInfo)?.Agents;
+
+        public static (string? Agent, int? Begin) GetCue(LyricsData data, ILineInfo line)
+        {
+            var cue = line is SyllableLineInfo timed ? timed.Cue : (line as LineInfo)?.Cue;
+            return cue != null && ReferenceEquals(cue.Source, data.File?.AdditionalInfo)
+                ? (cue.Agent, cue.Begin) : (null, line.StartTime);
+        }
+
         private sealed class TranslationValue
         {
             public string Text { get; init; } = "";
             public List<string> SpanTexts { get; init; } = new();
+            public string? BackgroundText { get; init; }
+            public List<string>? BackgroundParts { get; init; }
+            public int BackgroundCount { get; init; }
         }
 
         // Keep the original two-argument signature for compiled consumers. The exact
@@ -105,13 +123,12 @@ namespace Lyricify.Lyrics.Parsers
         /// </summary>
         public static LyricsData Parse(string ttml, bool useEmbeddedSimplifiedChineseLyrics = true,
             bool parsePronunciations = true, Action<string>? diagnostic = null)
-            => parsePronunciations
-                ? ParsePronunciationDocument(ttml, useEmbeddedSimplifiedChineseLyrics, diagnostic)
-                : ParseCore(ttml, useEmbeddedSimplifiedChineseLyrics);
+            => ParsePronunciationDocument(ttml, useEmbeddedSimplifiedChineseLyrics, diagnostic, parsePronunciations);
 
-        private static LyricsData ParseCore(string ttml, bool useEmbeddedSimplifiedChineseLyrics,
-            XDocument? document = null, List<PronunciationLine>? pronunciationLines = null)
+        private static LyricsData ParseCore(XDocument? doc, bool useEmbeddedSimplifiedChineseLyrics,
+            List<PronunciationLine>? pronunciationLines = null)
         {
+            var info = new AgentInfo { Attributes = new() };
             var data = new LyricsData
             {
                 TrackMetadata = new TrackMetadata(),
@@ -119,59 +136,45 @@ namespace Lyricify.Lyrics.Parsers
                 {
                     Type = LyricsTypes.Ttml,
                     SyncTypes = SyncTypes.SyllableSynced,
-                    AdditionalInfo = new GeneralAdditionalInfo { Attributes = new List<KeyValuePair<string, string>>() }
+                    AdditionalInfo = info
                 },
                 Lines = new List<ILineInfo>()
             };
 
-            if (string.IsNullOrWhiteSpace(ttml))
-                return data;
-
-            XDocument doc;
-            try
-            {
-                doc = document ?? XDocument.Parse(ttml, LoadOptions.PreserveWhitespace);
-            }
-            catch
-            {
-                return data;
-            }
+            if (doc == null) return data;
 
             ParseITunesMetadata(doc, data);
             var translations = ParseTranslations(doc);
             var agents = ParseAgents(doc);
+            foreach (var agent in agents) info.Agents.TryAdd(agent.Id, agent.Type);
             var agentAlignment = new AgentAlignmentState(agents);
-            var rootLanguage = (string?)doc.Root?.Attribute(NsXml + "lang");
-            if (!useEmbeddedSimplifiedChineseLyrics && IsLanguage(rootLanguage, "zh-Hant"))
-                data.TrackMetadata!.Language = new List<string> { rootLanguage!.Trim() };
-
-            var pNodes = doc.Descendants(NsTtml + "p").ToList();
-            Func<string?, int?> sourceTimeParser = pronunciationLines == null
-                ? ParseTimeMs : ParseSourcePronunciationTime;
+            var rootLanguage = ((string?)doc.Root?.Attribute(NsXml + "lang"))?.Trim();
+            var pNodes = BodyParagraphs(doc).ToList();
             var alignmentByLine = pNodes
                 .Select((node, index) => new
                 {
                     Node = node,
                     Index = index,
-                    StartTime = GetLineStartTime(node, sourceTimeParser) ?? int.MaxValue
+                    StartTime = GetLineStartTime(node)
                 })
-                .OrderBy(line => line.StartTime)
+                .OrderBy(line => line.StartTime ?? int.MaxValue)
                 .ThenBy(line => line.Index)
                 .ToDictionary(
                     line => line.Node,
-                    line => agentAlignment.GetAlignment((string?)line.Node.Attribute(NsTtm + "agent")));
+                    line => (Alignment: agentAlignment.GetAlignment((string?)line.Node.Attribute(NsTtm + "agent")), line.StartTime));
             bool anyLineSynced = false;
             bool anySyllableSynced = false;
 
             foreach (var p in pNodes)
             {
-                var key = (string?)p.Attribute(NsItunes + "key") ?? (string?)p.Attribute("key");
-                var agentId = (string?)p.Attribute(NsTtm + "agent");
-
-                var mainSyllables = new List<SyllableInfo>();
-                var bgSyllables = new List<SyllableInfo>();
+                var key = GetLineKey(p);
+                var agentId = ((string?)p.Attribute(NsTtm + "agent"))?.Trim();
+                var (align, begin) = alignmentByLine[p];
+                var end = EndTime(p, begin);
+                var main = new Voice();
+                var bg = new Voice();
                 var backgroundGroups = pronunciationLines == null ? null : new List<SourceBackground>();
-                CollectSyllablesFromNodes(p.Nodes(), mainSyllables, bgSyllables, isBackgroundContext: false,
+                CollectSyllablesFromNodes(p.Nodes(), main, bg, isBackgroundContext: false, paragraphEnd: end,
                     onCollected: backgroundGroups == null ? null : (element, syllable, background) =>
                     {
                         if (!background) return;
@@ -185,7 +188,10 @@ namespace Lyricify.Lyrics.Parsers
                             backgroundGroups.Add(sourceGroup);
                         }
                         sourceGroup.Syllables.Add(syllable);
-                    }, parseTime: sourceTimeParser);
+                    });
+
+                var mainSyllables = main.Syllables;
+                var bgSyllables = bg.Syllables;
 
                 ILineInfo? line = null;
 
@@ -196,13 +202,11 @@ namespace Lyricify.Lyrics.Parsers
                 }
                 else
                 {
-                    var begin = sourceTimeParser((string?)p.Attribute("begin"));
-                    var end = sourceTimeParser((string?)p.Attribute("end"));
-                    var text = NormalizeText(p.Value).Trim();
+                    var text = main.Text;
 
-                    if (!string.IsNullOrWhiteSpace(text) && begin.HasValue)
+                    if (begin.HasValue && (!string.IsNullOrWhiteSpace(text) || !string.IsNullOrWhiteSpace(bg.Text)))
                     {
-                        anyLineSynced = true;
+                        anyLineSynced |= !string.IsNullOrWhiteSpace(text);
                         line = new LineInfo(text, begin.Value, end);
                     }
                 }
@@ -211,41 +215,42 @@ namespace Lyricify.Lyrics.Parsers
                     continue;
 
                 // Alignment
-                var align = alignmentByLine[p];
                 SetAlignment(line, align);
 
                 // Background -> SubLine
                 if (bgSyllables.Count > 0)
                 {
+                    anySyllableSynced = true;
                     NormalizeBracketInnerSpacingForBgLyrics(bgSyllables);
 
                     var subLine = (ILineInfo)new SyllableLineInfo(bgSyllables);
                     SetAlignment(subLine, align);
                     SetSubLine(line, subLine);
                 }
+                else if (begin.HasValue && !string.IsNullOrWhiteSpace(bg.Text))
+                {
+                    anyLineSynced = true;
+                    SetSubLine(line, new LineInfo(bg.Text, begin.Value, end) { LyricsAlignment = align });
+                }
 
                 // Translations
                 if (!string.IsNullOrEmpty(key) && translations.TryGetValue(key, out var tmap))
                 {
-                    // replacement: replace MAIN line only
                     var replacement = tmap
                         .Where(kv => kv.Key.type.Equals("replacement", StringComparison.OrdinalIgnoreCase))
-                        .Where(kv => useEmbeddedSimplifiedChineseLyrics
-                            || !IsLanguage(rootLanguage, "zh-Hant")
-                            || !IsLanguage(kv.Key.lang, "zh-Hans"))
-                        .Select(kv => kv.Value)
-                        .FirstOrDefault(v => !string.IsNullOrWhiteSpace(v.Text));
+                        .FirstOrDefault(kv => UseReplacement(kv.Key.lang, rootLanguage, useEmbeddedSimplifiedChineseLyrics));
 
-                    if (replacement != null)
+                    if (replacement.Value != null)
                     {
-                        line = ApplyReplacementMainOnly(line, replacement.Text, replacement.SpanTexts);
+                        line = ApplyReplacement(line, replacement.Value, bg.BackgroundCount);
+                        if (IsLanguage(replacement.Key.lang, "zh-Hans"))
+                            data.TrackMetadata!.Language = new List<string> { "zh-Hans" };
                         SetAlignment(line, align);
                     }
 
                     // subtitle translations
                     var subtitles = tmap
                         .Where(kv => kv.Key.type.Equals("subtitle", StringComparison.OrdinalIgnoreCase))
-                        .Select(kv => new KeyValuePair<(string type, string lang), string>(kv.Key, kv.Value.Text))
                         .ToList();
 
                     if (subtitles.Count > 0)
@@ -255,6 +260,9 @@ namespace Lyricify.Lyrics.Parsers
                     }
                 }
 
+                var cue = new TtmlCue(info, agentId, begin);
+                if (line is SyllableLineInfo timed) timed.Cue = cue;
+                else if (line is LineInfo plain) plain.Cue = cue;
                 data.Lines!.Add(line);
                 pronunciationLines?.Add(new PronunciationLine
                 {
@@ -362,16 +370,7 @@ namespace Lyricify.Lyrics.Parsers
             }
 
             var rootLang = (string?)doc.Root?.Attribute(NsXml + "lang");
-            var simplifiedReplacementLang = doc.Descendants(NsItunes + "translation")
-                .Where(x => string.Equals(((string?)x.Attribute("type") ?? string.Empty).Trim(), "replacement", StringComparison.OrdinalIgnoreCase))
-                .Select(x => ((string?)x.Attribute(NsXml + "lang") ?? string.Empty).Trim())
-                .FirstOrDefault(x => IsLanguage(rootLang, "zh-Hant") && IsLanguage(x, "zh-Hans"));
-
-            if (!string.IsNullOrWhiteSpace(simplifiedReplacementLang))
-            {
-                track.Language = new List<string> { "zh-Hans" };
-            }
-            else if (!string.IsNullOrWhiteSpace(rootLang))
+            if (!string.IsNullOrWhiteSpace(rootLang))
             {
                 track.Language = new List<string> { rootLang.Trim() };
             }
@@ -463,22 +462,44 @@ namespace Lyricify.Lyrics.Parsers
                     || lang.StartsWith(languagePrefix + "-", StringComparison.OrdinalIgnoreCase));
 
 
+        private static IEnumerable<XElement> BodyParagraphs(XDocument doc)
+        {
+            XContainer content = doc.Root?.Element(NsTtml + "body") ?? (XContainer)doc;
+            return content.Descendants(NsTtml + "p")
+                .Where(p => !p.Ancestors().Any(a => a.Name.LocalName is "metadata" or "translation" or "transliteration" or "pronunciation"));
+        }
+
+        private static bool IsTtmlElement(XElement element, string name)
+            => element.Name == NsTtml + name || element.Name == NsItunes + name;
+
+        // 未标注语言的替换沿用原有行为，简体版本遵循用户偏好。
+        public static bool UseReplacement(string? language, string? originalLanguage, bool useSimplified)
+            => IsLanguage(language, "zh-Hans") ? useSimplified
+                : string.IsNullOrWhiteSpace(language) || string.IsNullOrWhiteSpace(originalLanguage)
+                    || string.Equals(language, originalLanguage, StringComparison.OrdinalIgnoreCase);
+
         private static Dictionary<string, Dictionary<(string type, string lang), TranslationValue>> ParseTranslations(XDocument doc)
         {
             var result = new Dictionary<string, Dictionary<(string type, string lang), TranslationValue>>(StringComparer.Ordinal);
 
-            foreach (var translation in doc.Descendants(NsItunes + "translation"))
+            var head = doc.Root?.Element(NsTtml + "head");
+            if (head == null) return result;
+            foreach (var translation in head.Descendants().Where(e => IsTtmlElement(e, "translation")))
             {
                 var type = ((string?)translation.Attribute("type") ?? string.Empty).Trim();
-                var lang = ((string?)translation.Attribute(NsXml + "lang") ?? string.Empty).Trim();
+                if (type.Length == 0) type = "subtitle";
 
-                foreach (var textNode in translation.Elements(NsItunes + "text"))
+                foreach (var textNode in translation.Elements().Where(e => IsTtmlElement(e, "text")))
                 {
                     var key = ((string?)textNode.Attribute("for") ?? string.Empty).Trim();
                     if (string.IsNullOrEmpty(key)) continue;
 
-                    var value = NormalizeText(textNode.Value).Trim();
-                    if (string.IsNullOrEmpty(value)) continue;
+                    var lang = ((string?)textNode.Attribute(NsXml + "lang") ?? (string?)translation.Attribute(NsXml + "lang") ?? "").Trim();
+                    var main = new Voice();
+                    var bg = new Voice();
+                    CollectSyllablesFromNodes(textNode.Nodes(), main, bg, false, replacement: type.Equals("replacement", StringComparison.OrdinalIgnoreCase));
+                    var value = main.Text;
+                    if (string.IsNullOrWhiteSpace(value) && string.IsNullOrWhiteSpace(bg.Text)) continue;
 
                     if (!result.TryGetValue(key, out var map))
                     {
@@ -489,7 +510,10 @@ namespace Lyricify.Lyrics.Parsers
                     map[(type, lang)] = new TranslationValue
                     {
                         Text = value,
-                        SpanTexts = ExtractTimedSpanTexts(textNode)
+                        SpanTexts = main.Syllables.ConvertAll(s => s.Text),
+                        BackgroundText = bg.BackgroundCount == 0 ? null : bg.Text,
+                        BackgroundParts = bg.Syllables.ConvertAll(s => s.Text),
+                        BackgroundCount = bg.BackgroundCount
                     };
                 }
             }
@@ -497,55 +521,78 @@ namespace Lyricify.Lyrics.Parsers
             return result;
         }
 
-        private static List<string> ExtractTimedSpanTexts(XElement textNode)
+        /// <summary>读取 TTML 文本节点，保留单词间隔和显式的 xml:space。</summary>
+        public static string ReadLiteral(XText text)
         {
-            return textNode
-                .Descendants(NsTtml + "span")
-                .Where(x => !string.IsNullOrWhiteSpace((string?)x.Attribute("begin")))
-                .Select(x => NormalizeText(x.Value))
-                .Where(x => x.Length > 0)
-                .ToList();
+            var value = text.Value;
+            if (!value.Contains('\n') || text.Ancestors().Select(a => (string?)a.Attribute(NsXml + "space"))
+                .FirstOrDefault(space => space != null) == "preserve") return value;
+            if (string.IsNullOrWhiteSpace(value) && text.PreviousNode is XElement left && text.NextNode is XElement right
+                && IsTtmlElement(left, "span") && IsTtmlElement(right, "span")
+                && !IsBackgroundSpan(left) && !IsBackgroundSpan(right)
+                && IsWordLetter(left.Value.LastOrDefault()) && IsWordLetter(right.Value.FirstOrDefault()))
+                return " ";
+            if (string.IsNullOrWhiteSpace(value)) return "";
+            // 换行周围的缩进折叠为空格，保留与相邻片段之间的分词边界。
+            value = Regex.Replace(value, @"[ \t\r]*\n\s*", " ");
+            if (text.PreviousNode == null) value = value.TrimStart();
+            if (text.NextNode == null) value = value.TrimEnd();
+            return value;
+
+            static bool IsWordLetter(char c) => c <= '\u024f' && char.IsLetterOrDigit(c);
         }
 
         // =========================
         // Syllable collection (main + background)
         // =========================
-        private static void CollectSyllablesFromNodes(IEnumerable<XNode> nodes, List<SyllableInfo> main, List<SyllableInfo> bg, bool isBackgroundContext,
-            Action<XElement, SyllableInfo, bool>? onCollected = null, Func<string?, int?>? parseTime = null)
+        private sealed class Voice
         {
-            parseTime ??= ParseTimeMs;
+            public readonly List<SyllableInfo> Syllables = new();
+            public string Prefix = "";
+            public int BackgroundCount;
+            public string Text => Syllables.Count == 0 ? Prefix : string.Concat(Syllables.Select(s => s.Text));
+        }
+
+        private static void CollectSyllablesFromNodes(IEnumerable<XNode> nodes, Voice main, Voice bg, bool isBackgroundContext,
+            int? paragraphEnd = null, bool replacement = false, Action<XElement, SyllableInfo, bool>? onCollected = null)
+        {
             foreach (var node in nodes)
             {
                 if (node is XText xt)
                 {
-                    AppendToPrevious(xt.Value, isBackgroundContext ? bg : main);
+                    AppendToPrevious(ReadLiteral(xt), isBackgroundContext ? bg : main);
                     continue;
                 }
 
                 if (node is XElement el)
                 {
-                    if (el.Name == NsTtml + "span")
+                    if (IsTtmlElement(el, "span"))
                     {
-                        var role = (string?)el.Attribute(NsTtm + "role") ?? (string?)el.Attribute("role");
-                        var isBg = isBackgroundContext || string.Equals(role, "x-bg", StringComparison.OrdinalIgnoreCase);
+                        var isBg = isBackgroundContext || IsBackgroundSpan(el);
+                        if (isBg && !isBackgroundContext) bg.BackgroundCount++;
 
                         var beginAttr = (string?)el.Attribute("begin");
-                        if (!string.IsNullOrWhiteSpace(beginAttr))
+                        if ((replacement || !string.IsNullOrWhiteSpace(beginAttr))
+                            && !el.Descendants().Any(x => IsTtmlElement(x, "span") && (replacement || x.Attribute("begin") != null || IsBackgroundSpan(x))))
                         {
-                            var beginMs = parseTime(beginAttr);
-                            var endMs = parseTime((string?)el.Attribute("end")) ?? beginMs;
+                            var beginMs = replacement ? 0 : ParseSourcePronunciationTime(beginAttr);
+                            var voice = isBg ? bg : main;
+                            var raw = string.Concat(el.DescendantNodes().OfType<XText>().Select(ReadLiteral));
 
-                            if (beginMs.HasValue)
+                            if (!beginMs.HasValue)
+                                AppendToPrevious(raw, voice);
+                            else
                             {
-                                var raw = NormalizeText(el.Value);
+                                var endMs = EndTime(el, beginMs) ?? (IsBackgroundSpan(el) ? paragraphEnd : null) ?? beginMs.Value;
 
                                 // Spaces belong to previous token
-                                raw = MoveLeadingSpacesToPrevious(raw, isBg ? bg : main);
+                                raw = MoveLeadingSpacesToPrevious(raw, voice.Syllables);
 
                                 if (raw.Length > 0)
                                 {
-                                    var syllable = new SyllableInfo(raw, beginMs.Value, endMs!.Value);
-                                    (isBg ? bg : main).Add(syllable);
+                                    if (voice.Syllables.Count == 0) raw = voice.Prefix + raw;
+                                    var syllable = new SyllableInfo(raw, beginMs.Value, Math.Max(beginMs.Value, endMs));
+                                    voice.Syllables.Add(syllable);
                                     onCollected?.Invoke(el, syllable, isBg);
                                 }
                             }
@@ -553,25 +600,21 @@ namespace Lyricify.Lyrics.Parsers
                         else
                         {
                             // container span
-                            CollectSyllablesFromNodes(el.Nodes(), main, bg, isBg, onCollected, parseTime);
+                            CollectSyllablesFromNodes(el.Nodes(), main, bg, isBg, paragraphEnd, replacement, onCollected);
                         }
                     }
                     else
                     {
-                        CollectSyllablesFromNodes(el.Nodes(), main, bg, isBackgroundContext, onCollected, parseTime);
+                        CollectSyllablesFromNodes(el.Nodes(), main, bg, isBackgroundContext, paragraphEnd, replacement, onCollected);
                     }
                 }
             }
         }
 
-        private static void AppendToPrevious(string text, List<SyllableInfo> list)
+        private static void AppendToPrevious(string text, Voice voice)
         {
-            if (string.IsNullOrEmpty(text) || list.Count == 0) return;
-            text = NormalizeText(text);
-            if (text.Length == 0) return;
-
-            // whitespace/punct belongs to previous syllable
-            list[^1].Text += text;
+            if (voice.Syllables.Count == 0) voice.Prefix += text;
+            else voice.Syllables[^1].Text += text;
         }
 
         private static string MoveLeadingSpacesToPrevious(string text, List<SyllableInfo> list)
@@ -607,10 +650,9 @@ namespace Lyricify.Lyrics.Parsers
         // =========================
         // Replacement / subtitle translations
         // =========================
-        private static ILineInfo ApplyReplacementMainOnly(ILineInfo line, string replacement, IReadOnlyList<string>? replacementParts)
+        private static ILineInfo ApplyReplacement(ILineInfo line, TranslationValue value, int backgroundCount)
         {
-            // local helpers to keep this function self-contained
-            static string NormalizeText(string s) => (s ?? string.Empty).Replace("\r", "").Replace("\n", "");
+            var replacement = value.Text;
 
             static string NormalizeSpaces(string s)
                 => Regex.Replace((s ?? string.Empty).Trim(), @"\s+", " ");
@@ -654,8 +696,6 @@ namespace Lyricify.Lyrics.Parsers
             // Replace a syllable line's text with best-effort length mapping; fallback to single syllable
             static SyllableLineInfo ReplaceSyllableLineText(SyllableLineInfo sLine, string newText)
             {
-                newText = NormalizeText(newText);
-
                 var sylls = sLine.Syllables.ToList();
                 var lens = sylls.Select(s => s.Text?.Length ?? 0).ToList();
                 var totalLen = lens.Sum();
@@ -668,13 +708,14 @@ namespace Lyricify.Lyrics.Parsers
                     for (int i = 0; i < sylls.Count; i++)
                     {
                         int len = lens[i];
+                        if (idx + len < newText.Length && char.IsLowSurrogate(newText[idx + len])) break;
                         var chunk = len > 0 ? newText.Substring(idx, len) : string.Empty;
                         idx += len;
 
                         newSylls.Add(new SyllableInfo(chunk, sylls[i].StartTime, sylls[i].EndTime));
                     }
 
-                    return new SyllableLineInfo(newSylls);
+                    if (idx == totalLen) return new SyllableLineInfo(newSylls);
                 }
 
                 // fallback: collapse to one syllable spanning the original line time range
@@ -695,8 +736,8 @@ namespace Lyricify.Lyrics.Parsers
                     var originalText = syllable.Text ?? string.Empty;
                     var replacementText = NormalizeText(newParts[i]);
 
-                    var leading = Regex.Match(originalText, @"^\s+").Value;
-                    var trailing = Regex.Match(originalText, @"\s+$").Value;
+                    var leading = char.IsWhiteSpace(replacementText.FirstOrDefault()) ? "" : Regex.Match(originalText, @"^\s+").Value;
+                    var trailing = char.IsWhiteSpace(replacementText.LastOrDefault()) ? "" : Regex.Match(originalText, @"\s+$").Value;
                     newSylls.Add(new SyllableInfo(leading + replacementText + trailing, syllable.StartTime, syllable.EndTime));
                 }
 
@@ -710,18 +751,13 @@ namespace Lyricify.Lyrics.Parsers
                 return li;
             }
 
-            replacement = NormalizeText(replacement);
-
             // Preserve existing subline reference (may be null)
             var existingSub = line.SubLine;
 
-            // If this line has background vocals (SubLine exists), split replacement by FIRST bracket segment:
-            // - main replacement removes the bracket segment
-            // - bg replacement uses the bracket segment (keeps brackets)
             string mainReplacement = replacement;
-            string? bgReplacement = null;
+            string? bgReplacement = value.BackgroundCount == backgroundCount ? value.BackgroundText : null;
 
-            if (existingSub != null)
+            if (existingSub != null && value.BackgroundCount == 0)
             {
                 var (mainText, bracketSegmentWithBrackets) = SplitFirstBracketSegmentKeepBrackets(replacement);
                 mainReplacement = mainText;
@@ -734,9 +770,11 @@ namespace Lyricify.Lyrics.Parsers
             // ---- Apply to MAIN line ----
             ILineInfo newMain;
 
-            if (line is SyllableLineInfo sMain)
+            if (string.IsNullOrWhiteSpace(mainReplacement))
+                newMain = line;
+            else if (line is SyllableLineInfo sMain)
             {
-                newMain = ReplaceSyllableLineParts(sMain, existingSub == null ? replacementParts : null)
+                newMain = ReplaceSyllableLineParts(sMain, mainReplacement == replacement ? value.SpanTexts : null)
                     ?? ReplaceSyllableLineText(sMain, mainReplacement);
             }
             else if (line is LineInfo liMain)
@@ -749,14 +787,14 @@ namespace Lyricify.Lyrics.Parsers
                 newMain = line;
             }
 
-            // ---- Apply to SUBLINE (background) if we extracted a bracket segment and subline exists ----
             if (existingSub != null && !string.IsNullOrWhiteSpace(bgReplacement))
             {
                 ILineInfo newSub = existingSub;
 
                 if (existingSub is SyllableLineInfo sSub)
                 {
-                    newSub = ReplaceSyllableLineText(sSub, bgReplacement!);
+                    newSub = ReplaceSyllableLineParts(sSub, value.BackgroundParts) ?? ReplaceSyllableLineText(sSub, bgReplacement!);
+                    SetAlignment(newSub, existingSub.LyricsAlignment);
                 }
                 else if (existingSub is LineInfo liSub)
                 {
@@ -783,36 +821,25 @@ namespace Lyricify.Lyrics.Parsers
 
         private static ILineInfo ApplySubtitleTranslations(
             ILineInfo line,
-            List<KeyValuePair<(string type, string lang), string>> subtitles)
+            List<KeyValuePair<(string type, string lang), TranslationValue>> subtitles)
         {
             var align = line.LyricsAlignment;
             var subLine = line.SubLine; // may be null
 
             // Build lang->value map (dedupe)
             var dict = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var bgDict = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             foreach (var kv in subtitles)
             {
-                var langKey = NormalizeLangKey(kv.Key.lang);
-                if (!dict.ContainsKey(langKey))
-                    dict[langKey] = kv.Value;
-            }
-
-            // Parenthesized background translations never belong to the main line,
-            // even when the TTML has no corresponding background vocal syllables.
-            // Only attach them to a subline when one exists.
-            Dictionary<string, string>? bgDict = subLine != null
-                ? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
-                : null;
-            foreach (var k in dict.Keys.ToList())
-            {
-                var (mainText, bgText) = SplitSubtitleByParentheses(dict[k]);
-                if (string.IsNullOrWhiteSpace(mainText))
-                    dict.Remove(k);
-                else
-                    dict[k] = mainText;
-
-                if (bgDict != null && !string.IsNullOrWhiteSpace(bgText))
-                    bgDict[k] = bgText!;
+                var k = NormalizeLangKey(kv.Key.lang);
+                var mainText = kv.Value.Text;
+                var bgText = kv.Value.BackgroundText;
+                if (bgText == null)
+                    (mainText, bgText) = SplitSubtitleByParentheses(mainText);
+                if (!string.IsNullOrWhiteSpace(mainText))
+                    dict.TryAdd(k, mainText);
+                if (!string.IsNullOrWhiteSpace(bgText))
+                    bgDict.TryAdd(k, bgText!);
             }
 
             // Apply to MAIN line
@@ -841,7 +868,7 @@ namespace Lyricify.Lyrics.Parsers
             }
 
             // Apply to SUBLINE (background translation) if extracted
-            if (subLine != null && bgDict != null && bgDict.Count > 0)
+            if (subLine != null && bgDict.Count > 0)
             {
                 ILineInfo subOut = subLine;
 
@@ -920,15 +947,21 @@ namespace Lyricify.Lyrics.Parsers
         // =========================
         private static string NormalizeText(string text) => text.Replace("\r", "").Replace("\n", "");
 
-        private static int? GetLineStartTime(XElement line, Func<string?, int?>? parseTime = null)
+        private static int? EndTime(XElement element, int? begin)
         {
-            parseTime ??= ParseTimeMs;
-            var lineStart = parseTime((string?)line.Attribute("begin"));
+            if (ParseSourcePronunciationTime((string?)element.Attribute("end")) is int end) return end;
+            return begin is int start && ParseSourcePronunciationTime((string?)element.Attribute("dur")) is int duration
+                && duration <= int.MaxValue - start ? start + duration : null;
+        }
+
+        private static int? GetLineStartTime(XElement line)
+        {
+            var lineStart = ParseSourcePronunciationTime((string?)line.Attribute("begin"));
             if (lineStart.HasValue)
                 return lineStart;
 
-            var spanStarts = line.Descendants(NsTtml + "span")
-                .Select(span => parseTime((string?)span.Attribute("begin")))
+            var spanStarts = line.Descendants().Where(e => IsTtmlElement(e, "span"))
+                .Select(span => ParseSourcePronunciationTime((string?)span.Attribute("begin")))
                 .Where(time => time.HasValue)
                 .Select(time => time!.Value)
                 .ToList();
