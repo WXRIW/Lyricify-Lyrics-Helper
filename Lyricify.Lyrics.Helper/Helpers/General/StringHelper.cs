@@ -348,8 +348,8 @@ namespace Lyricify.Lyrics.Helpers.General
             if (str == null) return null;
 
             str = str.Trim();
-            if (str[0] == '(' || str[0] == '（') str = str[1..];
-            if (str[^1] == ')' || str[^1] == '）') str = str[..^1];
+            if (str.StartsWith('(') || str.StartsWith('（')) str = str[1..];
+            if (str.EndsWith(')') || str.EndsWith('）')) str = str[..^1];
             return str.Trim();
         }
 

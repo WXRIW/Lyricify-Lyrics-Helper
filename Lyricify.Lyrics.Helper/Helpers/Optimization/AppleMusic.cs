@@ -399,7 +399,7 @@ namespace Lyricify.Lyrics.Helpers.Optimization
                     // 给剩余 token 留至少 1ms
                     int minRemain = tokens.Count - 1 - i;
                     if (allocated + dur > total - minRemain)
-                        dur = total - allocated - minRemain;
+                        dur = Math.Max(0, total - allocated - minRemain);
                 }
 
                 int curEnd = curStart + dur;

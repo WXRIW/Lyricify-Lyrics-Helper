@@ -9,6 +9,8 @@ namespace Lyricify.Lyrics.Helpers
             foreach (var line in lines)
             {
                 AddOffset(line, offset);
+                if (line.SubLine != null)
+                    AddOffset(line.SubLine, offset);
             }
         }
 
