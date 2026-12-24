@@ -16,6 +16,7 @@ namespace Lyricify.Lyrics.Generators
 
             var sb = new StringBuilder();
             var lines = lyricsData.Lines;
+            bool preserveVocalFlags = lyricsData.File?.Type == LyricsTypes.LyricifySyllable;
             for (int i = 0; i < lines.Count; i++)
             {
                 if (lines[i] is SyllableLineInfo line)
@@ -28,23 +29,13 @@ namespace Lyricify.Lyrics.Generators
 
             return sb.ToString();
 
-            static void AppendLine(StringBuilder sb, SyllableLineInfo line, bool isSubLine = false)
+            void AppendLine(StringBuilder sb, SyllableLineInfo line, bool isSubLine = false)
             {
                 // 添加属性信息
                 sb.Append('[');
-                sb.Append(isSubLine
-                    ? line.LyricsAlignment switch
-                    {
-                        LyricsAlignment.Left => 7,
-                        LyricsAlignment.Right => 8,
-                        _ => 6,
-                    }
-                    : line.LyricsAlignment switch
-                    {
-                        LyricsAlignment.Left => 4,
-                        LyricsAlignment.Right => 5,
-                        _ => 3,
-                    });
+                bool? isBackgroundVocals = preserveVocalFlags ? line.IsBackgroundVocals : isSubLine;
+                int role = isBackgroundVocals switch { true => 6, false => 3, null => 0 };
+                sb.Append(role + (int)line.LyricsAlignment);
                 sb.Append(']');
 
                 // 添加音节信息

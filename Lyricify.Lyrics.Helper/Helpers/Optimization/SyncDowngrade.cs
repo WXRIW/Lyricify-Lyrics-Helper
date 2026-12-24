@@ -55,6 +55,7 @@ namespace Lyricify.Lyrics.Helpers.Optimization
                         StartTime = start,
                         EndTime = end,
                         LyricsAlignment = syllableLine.LyricsAlignment,
+                        IsBackgroundVocals = syllableLine.IsBackgroundVocals,
                         SubLine = sub,
                         Translations = full?.Translations != null
                             ? new Dictionary<string, string>(full.Translations)
@@ -71,6 +72,7 @@ namespace Lyricify.Lyrics.Helpers.Optimization
                     StartTime = start,
                     EndTime = end,
                     LyricsAlignment = syllableLine.LyricsAlignment,
+                    IsBackgroundVocals = syllableLine.IsBackgroundVocals,
                     SubLine = sub
                 };
 

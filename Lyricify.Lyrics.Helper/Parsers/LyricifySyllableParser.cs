@@ -1,5 +1,6 @@
 ﻿using Lyricify.Lyrics.Helpers;
 using Lyricify.Lyrics.Helpers.General;
+using Lyricify.Lyrics.Helpers.Optimization;
 using Lyricify.Lyrics.Models;
 using System.Text.RegularExpressions;
 
@@ -15,7 +16,7 @@ namespace Lyricify.Lyrics.Parsers
                 TrackMetadata = new TrackMetadata(),
                 File = new()
                 {
-                    Type = LyricsTypes.Qrc,
+                    Type = LyricsTypes.LyricifySyllable,
                     SyncTypes = SyncTypes.SyllableSynced,
                     AdditionalInfo = new GeneralAdditionalInfo()
                     {
@@ -45,7 +46,7 @@ namespace Lyricify.Lyrics.Parsers
             {
                 // 处理歌词行
                 var item = ParseLyricsLine(line);
-                if (item != null)
+                if (item is { IsSyllable: true })
                 {
                     list.Add(item);
                 }
@@ -63,45 +64,16 @@ namespace Lyricify.Lyrics.Parsers
             return newList;
         }
 
+        public static bool IsImplicitBackgroundVocal<T>(IReadOnlyList<T> lines, int index, Func<T, bool> isBracketed)
+            => BackgroundVocals.IsImplicitBackgroundVocal(lines, index, isBracketed);
+
         /// <summary>
         /// 获取将背景人声歌词放入主歌词后的新列表 (会破坏原列表中的 items)
         /// </summary>
         public static List<ILineInfo> SetBackgroundVocalsInfo(List<SyllableLineInfoWithSubLineState> list)
         {
-            // 将已有背景人声行属性的歌词放入主歌词
-            for (int i = 1; i < list.Count; i++)
-            {
-                if (list[i].IsBackgroundVocals == true)
-                {
-                    list[i - 1].SubLine = SyllableLineInfoWithSubLineState.GetSyllableLineInfo(list[i]);
-                    list.RemoveAt(i--);
-                }
-            }
-
-            // 判断没有预设属性的行
-            bool IsNotBackgroundVocals(SyllableLineInfoWithSubLineState line) => line.IsBackgroundVocals is null && !line.IsBracketedLyrics || line.IsBackgroundVocals == false;
-            for (int i = 1; i < list.Count; i++)
-            {
-                if (list[i].IsBackgroundVocals == null && list[i].IsBracketedLyrics) // 是符合背景人声条件的歌词行
-                {
-                    if (IsNotBackgroundVocals(list[i - 1]) && list[i - 1].SubLine is null) // 上一行符合主歌词行的条件
-                    {
-                        if (i >= list.Count || IsNotBackgroundVocals(list[i + 1])) // 下一行不是背景歌词行
-                        {
-                            list[i - 1].SubLine = SyllableLineInfoWithSubLineState.GetSyllableLineInfo(list[i]);
-                            list.RemoveAt(i--);
-                        }
-                    }
-                }
-            }
-
-            var lines = new List<ILineInfo>();
-            // 移除 IsBackgroundVocals 属性
-            for (int i = 0; i < list.Count; i++)
-            {
-                lines.Add(SyllableLineInfoWithSubLineState.GetSyllableLineInfo(list[i]));
-            }
-            return lines;
+            BackgroundVocals.GroupInPlace(list, SyllableLineInfoWithSubLineState.GetSyllableLineInfo);
+            return list.ConvertAll<ILineInfo>(SyllableLineInfoWithSubLineState.GetSyllableLineInfo);
         }
 
         public class SyllableLineInfoWithSubLineState : SyllableLineInfo
@@ -113,12 +85,16 @@ namespace Lyricify.Lyrics.Parsers
             /// <summary>
             /// 是否是背景人声歌词
             /// </summary>
-            public bool? IsBackgroundVocals { get; set; } = null;
+            public new bool? IsBackgroundVocals
+            {
+                get => base.IsBackgroundVocals;
+                set => base.IsBackgroundVocals = value;
+            }
 
             /// <summary>
             /// 头尾是括号的歌词
             /// </summary>
-            public bool IsBracketedLyrics => (Text.StartsWith("(") || Text.StartsWith("（")) && (Text.EndsWith(")") || Text.EndsWith("）"));
+            public bool IsBracketedLyrics => BackgroundVocals.IsBracketed(Text);
 
             /// <summary>
             /// 创建一个 SyllableLineInfo 实例，以便与 SyllableLineInfoWithSubLineState 完全分离
@@ -130,6 +106,7 @@ namespace Lyricify.Lyrics.Parsers
                 return new SyllableLineInfo(syllableLineInfoWithSubLineState.Syllables)
                 {
                     LyricsAlignment = syllableLineInfoWithSubLineState.LyricsAlignment,
+                    IsBackgroundVocals = syllableLineInfoWithSubLineState.IsBackgroundVocals,
                     SubLine = syllableLineInfoWithSubLineState.SubLine,
                 };
             }

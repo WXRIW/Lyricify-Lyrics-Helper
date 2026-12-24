@@ -32,6 +32,8 @@
 
         public ILineInfo? SubLine { get; set; }
 
+        internal bool? IsBackgroundVocals { get; set; }
+
         public int CompareTo(object obj)
         {
             if (obj is ILineInfo line)
@@ -68,6 +70,8 @@
         public LyricsAlignment LyricsAlignment { get; set; } = LyricsAlignment.Unspecified;
 
         public ILineInfo? SubLine { get; set; }
+
+        internal bool? IsBackgroundVocals { get; set; }
 
         public List<ISyllableInfo> Syllables { get; set; }
 
@@ -107,6 +111,7 @@
             EndTime = lineInfo.EndTime;
             LyricsAlignment = lineInfo.LyricsAlignment;
             SubLine = lineInfo.SubLine;
+            IsBackgroundVocals = lineInfo.IsBackgroundVocals;
             Helpers.PronunciationHelper.CopyPronunciations(lineInfo, this);
         }
 
@@ -142,6 +147,7 @@
         {
             LyricsAlignment = lineInfo.LyricsAlignment;
             SubLine = lineInfo.SubLine;
+            IsBackgroundVocals = lineInfo.IsBackgroundVocals;
             Syllables = lineInfo.Syllables;
             if (lineInfo is FullSyllableLineInfo full)
             {
